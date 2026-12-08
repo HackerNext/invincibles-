@@ -1,0 +1,66 @@
+name: Autonomous Coding Agent
+on:
+  issues:
+    types: [opened, labeled]
+
+jobs:
+  android-build-loop:
+    if: contains(github.event.issue.labels.*.name, 'ai-build')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Run AI Build & Auto-Fix Loop
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_API_URL: https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+          AI_MODEL: gemini-3.8-flash
+          ISSUE_BODY: "${{ github.event.issue.title }}\n\n${{ github.event.issue.body }}"
+        run: |
+          set -o pipefail
+          chmod +x gradlew || true
+          python3 agent.py | tee agent_output.log
+
+      - name: Commit Working Changes
+        run: |
+          git config user.name "AI-Agent"
+          git config user.email "agent@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: apply issue #${{ github.event.issue.number }} via AI agent" || exit 0
+          git push
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Comment Failure Summary on Issue
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const log = fs.existsSync('agent_output.log')
+              ? fs.readFileSync('agent_output.log', 'utf8').slice(-2500)
+              : 'No log captured.';
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `### Build Loop Failed\n\`\`\`text\n${log}\n\`\`\``
+            });
+            

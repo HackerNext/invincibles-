@@ -2,6 +2,8 @@ import json
 import os
 import re
 import subprocess
+import time
+import urllib.error
 import urllib.request
 
 API_KEY = os.environ["AI_API_KEY"].strip()
@@ -10,7 +12,8 @@ API_URL = os.environ.get(
     "AI_API_URL",
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
 )
-MODEL = os.environ.get("AI_MODEL", "gemini-3.8-flash")
+PRIMARY_MODEL = os.environ.get("AI_MODEL", "gemini-3.8-flash")
+FALLBACK_MODELS = [PRIMARY_MODEL, "gemini-3.6-flash", "gemini-3.5-flash-lite"]
 
 INCLUDE_EXTS = (".kt", ".kts", ".xml", ".properties", ".toml")
 SKIP_DIRS = {".git", ".gradle", "build", ".github"}
@@ -39,25 +42,38 @@ def collect_project_files():
 
 
 def call_llm(system_prompt, user_prompt):
-    payload = {
-        "model": MODEL,
-        "temperature": 0.15,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    req = urllib.request.Request(
-        API_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {API_KEY}",
-            "Content-Type": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=180) as res:
-        body = json.loads(res.read().decode("utf-8"))
-    return body["choices"][0]["message"]["content"]
+    last_err = None
+    for model_name in FALLBACK_MODELS:
+        for retry in range(3):
+            payload = {
+                "model": model_name,
+                "temperature": 0.15,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            req = urllib.request.Request(
+                API_URL,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {API_KEY}",
+                    "Content-Type": "application/json",
+                },
+            )
+            try:
+                print(f"Calling {model_name} (try {retry + 1}/3)...")
+                with urllib.request.urlopen(req, timeout=180) as res:
+                    body = json.loads(res.read().decode("utf-8"))
+                return body["choices"][0]["message"]["content"]
+            except urllib.error.HTTPError as e:
+                last_err = e
+                print(f"{model_name} returned HTTP {e.code}; waiting before retry...")
+                if e.code in (429, 500, 502, 503, 504):
+                    time.sleep(10 * (retry + 1))
+                    continue
+                raise
+    raise last_err
 
 
 def apply_files(response):

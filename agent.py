@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import socket
 import subprocess
 import time
 import urllib.error
@@ -12,8 +13,7 @@ API_URL = os.environ.get(
     "AI_API_URL",
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
 )
-PRIMARY_MODEL = os.environ.get("AI_MODEL", "gemini-3.8-flash")
-FALLBACK_MODELS = [PRIMARY_MODEL, "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 INCLUDE_EXTS = (".kt", ".kts", ".xml", ".properties", ".toml")
 SKIP_DIRS = {".git", ".gradle", "build", ".github"}
@@ -44,7 +44,7 @@ def collect_project_files():
 def call_llm(system_prompt, user_prompt):
     last_err = None
     for model_name in FALLBACK_MODELS:
-        for retry in range(3):
+        for retry in range(2):
             payload = {
                 "model": model_name,
                 "temperature": 0.15,
@@ -62,15 +62,16 @@ def call_llm(system_prompt, user_prompt):
                 },
             )
             try:
-                print(f"Calling {model_name} (try {retry + 1}/3)...")
-                with urllib.request.urlopen(req, timeout=180) as res:
+                print(f"Calling {model_name} (try {retry + 1}/2)...")
+                with urllib.request.urlopen(req, timeout=120) as res:
                     body = json.loads(res.read().decode("utf-8"))
                 return body["choices"][0]["message"]["content"]
-            except urllib.error.HTTPError as e:
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, socket.timeout) as e:
                 last_err = e
-                print(f"{model_name} returned HTTP {e.code}; waiting before retry...")
-                if e.code in (429, 500, 502, 503, 504):
-                    time.sleep(10 * (retry + 1))
+                code = getattr(e, "code", "timeout")
+                print(f"{model_name} failed ({code}); retrying/switching model...")
+                if code in (429, 500, 502, 503, 504, "timeout"):
+                    time.sleep(5)
                     continue
                 raise
     raise last_err
@@ -105,6 +106,7 @@ system_prompt = (
     "If no Android project files exist yet, generate ALL files required for a valid Android Gradle app: "
     "settings.gradle.kts, build.gradle.kts, gradle.properties, app/build.gradle.kts, "
     "app/src/main/AndroidManifest.xml, app/src/main/res/values/strings.xml, and MainActivity.kt. "
+    "Ensure android.useAndroidX=true is in gradle.properties. "
     "Output ONLY complete file blocks using these exact markers:\n"
     "===FILE: relative/path/to/file===\n"
     "<complete file content>\n"
@@ -113,8 +115,8 @@ system_prompt = (
 )
 
 error_log = ""
-for attempt in range(1, 4):
-    print(f"=== Attempt {attempt}/3 ===")
+for attempt in range(1, 5):
+    print(f"=== Attempt {attempt}/4 ===")
     user_prompt = f"""AGENTS.md:
 {rules}
 
@@ -141,5 +143,5 @@ Output every file needed so `gradle assembleDebug` succeeds and produces `app/bu
     print("Build failed; feeding error log into next attempt...")
     project_snapshot = collect_project_files()
 
-print("Failed after 3 attempts.")
+print("Failed after 4 attempts.")
 raise SystemExit(1)
